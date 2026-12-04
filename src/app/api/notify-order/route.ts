@@ -1,11 +1,13 @@
 import { NextResponse } from 'next/server'
+import crypto from 'crypto'
 
 const AGENT_BASES: Record<string, string> = {
   'd9f37169-8894-461c-96c2-8d4ec54dfb78': 'http://129.121.39.54:8084', // Pingo Doce
 }
 
-const SECRET = process.env.NOTIFY_ORDER_SECRET!
-if (!process.env.NOTIFY_ORDER_SECRET) throw new Error('NOTIFY_ORDER_SECRET environment variable is required')
+const SECRET = process.env.NOTIFY_ORDER_SECRET || ''
+const INTERNAL_API_KEY = process.env.INTERNAL_API_KEY || process.env.VPS_API_KEY || ''
+if (!SECRET) throw new Error('NOTIFY_ORDER_SECRET environment variable is required')
 
 const ALLOWED_ORIGINS = [
   'https://attendeai.ia.br',
@@ -45,9 +47,12 @@ export async function POST(req: Request) {
   const body = await req.json()
   const { secret, barbershop_id, number, template, params, fallback_text } = body
 
-  // Auth: either valid secret (server-to-server) or allowed origin (browser)
-  const hasValidSecret = secret && secret === SECRET
-  const hasAllowedOrigin = ALLOWED_ORIGINS.some(o => origin.startsWith(o) || referer.startsWith(o))
+  // Auth: either valid secret (server-to-server) or exact allowed origin (browser)
+  let hasValidSecret = false
+  if (secret && typeof secret === 'string' && secret.length === SECRET.length) {
+    hasValidSecret = crypto.timingSafeEqual(Buffer.from(secret), Buffer.from(SECRET))
+  }
+  const hasAllowedOrigin = ALLOWED_ORIGINS.some(o => origin === o || referer.startsWith(o + '/'))
 
   if (!hasValidSecret && !hasAllowedOrigin) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
@@ -65,9 +70,11 @@ export async function POST(req: Request) {
   if (!agentBase) return NextResponse.json({ error: 'Agent not configured' }, { status: 404 })
 
   try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (INTERNAL_API_KEY) headers['x-api-key'] = INTERNAL_API_KEY
     const res = await fetch(`${agentBase}/send-template`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ number, template, params, fallback_text }),
       signal: AbortSignal.timeout(10000),
     })
