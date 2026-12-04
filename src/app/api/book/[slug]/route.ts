@@ -7,7 +7,16 @@ const supabase = createClient(
   process.env.SUPABASE_SERVICE_ROLE_KEY!
 )
 
-export async function GET(_req: NextRequest, { params }: { params: Promise<{ slug: string }> }) {
+// Escape HTML to prevent XSS in confirmation emails
+function escapeHtml(str: string): string {
+  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+export async function GET(req: NextRequest, { params }: { params: Promise<{ slug: string }> }) {
+  const ip = getClientIp(req)
+  if (isRateLimited(`book-get:${ip}`, 30, 60_000)) {
+    return NextResponse.json({ error: 'Too many requests' }, { status: 429 })
+  }
   const { slug } = await params
 
   const { data: shop } = await supabase
@@ -113,17 +122,17 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
       method: 'POST',
       headers: { Authorization: `Bearer ${resendKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        from: `${shop.nome} <onboarding@resend.dev>`,
+        from: `${escapeHtml(shop.nome)} <onboarding@resend.dev>`,
         to: email,
-        subject: `✅ Agendamento confirmado — ${shop.nome}`,
+        subject: `Agendamento confirmado — ${shop.nome}`,
         html: `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px">
           <h2 style="color:#111;margin-bottom:4px">Agendamento confirmado!</h2>
-          <p style="color:#555;margin-top:0">Olá, ${nome}! Seu horário está reservado.</p>
+          <p style="color:#555;margin-top:0">Ola, ${escapeHtml(nome)}! Seu horario esta reservado.</p>
           <div style="background:#f5f5f5;border-radius:10px;padding:16px;margin:20px 0">
-            <p style="margin:4px 0"><strong>Serviço:</strong> ${servico}${preco ? ` — R$${Number(preco).toFixed(2).replace('.',',')}` : ''}</p>
+            <p style="margin:4px 0"><strong>Servico:</strong> ${escapeHtml(servico)}${preco ? ` — R$${Number(preco).toFixed(2).replace('.',',')}` : ''}</p>
             <p style="margin:4px 0"><strong>Data:</strong> ${dateFormatted}</p>
-            <p style="margin:4px 0"><strong>Horário:</strong> ${horario}</p>
-            ${shop.endereco ? `<p style="margin:4px 0"><strong>Local:</strong> ${shop.endereco}</p>` : ''}
+            <p style="margin:4px 0"><strong>Horario:</strong> ${horario}</p>
+            ${shop.endereco ? `<p style="margin:4px 0"><strong>Local:</strong> ${escapeHtml(shop.endereco)}</p>` : ''}
           </div>
           <a href="${gcalLink}" style="display:inline-block;background:#00e5a0;color:#000;font-weight:600;text-decoration:none;padding:10px 20px;border-radius:8px;margin-top:4px">
             Adicionar ao Google Agenda

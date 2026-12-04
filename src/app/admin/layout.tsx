@@ -9,7 +9,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 
-  if (!SUPER_ADMIN_EMAILS.includes(user.email ?? '')) redirect('/login')
+  if (!SUPER_ADMIN_EMAILS.includes((user.email ?? '').toLowerCase())) redirect('/login')
 
   return (
     <div style={{ minHeight: '100vh', background: '#0a0d10', display: 'flex', fontFamily: "var(--font-geist-sans, 'Inter', sans-serif)" }}>

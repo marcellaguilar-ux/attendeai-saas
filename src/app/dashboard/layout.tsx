@@ -9,7 +9,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
 
   // Super admin não passa pelo dashboard — vai direto para /admin
   const SUPER_ADMIN_EMAILS = ['attendeai.ia@gmail.com']
-  if (SUPER_ADMIN_EMAILS.includes(user.email ?? '')) redirect('/admin')
+  if (SUPER_ADMIN_EMAILS.includes((user.email ?? '').toLowerCase())) redirect('/admin')
 
   const { data: userData } = await supabase
     .from('users')

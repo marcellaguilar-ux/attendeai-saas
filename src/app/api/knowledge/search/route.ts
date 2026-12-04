@@ -1,17 +1,19 @@
 import { createClient } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
+import crypto from 'crypto'
 import { embed } from '@/lib/embed'
 
-// Endpoint usado pelo agente VPS para busca semântica
-// Autenticado via x-api-key (mesma chave do VPS)
+// Endpoint usado pelo agente VPS para busca semantica
+// Autenticado via x-api-key (timingSafeEqual)
 export async function POST(req: NextRequest) {
-  const expectedKey = process.env.VPS_API_KEY
+  const expectedKey = process.env.INTERNAL_API_KEY || process.env.VPS_API_KEY
   if (!expectedKey) {
-    console.error('[knowledge/search] VPS_API_KEY not configured')
+    console.error('[knowledge/search] INTERNAL_API_KEY not configured')
     return NextResponse.json({ error: 'Service not configured' }, { status: 500 })
   }
-  const apiKey = req.headers.get('x-api-key')
-  if (apiKey !== expectedKey) {
+  const apiKey = req.headers.get('x-api-key') || ''
+  if (!apiKey || apiKey.length !== expectedKey.length ||
+      !crypto.timingSafeEqual(Buffer.from(apiKey), Buffer.from(expectedKey))) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
@@ -40,7 +42,10 @@ export async function POST(req: NextRequest) {
     match_threshold: 0.4,
   })
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  if (error) {
+    console.error('[knowledge/search] DB error:', error.message)
+    return NextResponse.json({ error: 'Search failed' }, { status: 500 })
+  }
 
   return NextResponse.json({ chunks: data ?? [] })
 }
