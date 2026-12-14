@@ -2,6 +2,7 @@
 import { useState, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { Bot, User, Send, Paperclip, X, FileText, Image as ImageIcon } from 'lucide-react'
+import { createClient } from '@/lib/supabase'
 
 interface Props {
   conversationId: string
@@ -21,6 +22,12 @@ export default function TakeoverPanel({ conversationId, initialMode, clientName 
   const router = useRouter()
 
   const isHuman = mode === 'human'
+
+  async function getAccessToken() {
+    const supabase = createClient()
+    const { data: { session } } = await supabase.auth.getSession()
+    return session?.access_token || ''
+  }
 
   async function toggleMode() {
     const newMode = isHuman ? 'bot' : 'human'
@@ -64,7 +71,12 @@ export default function TakeoverPanel({ conversationId, initialMode, clientName 
       formData.append('file', selectedFile)
       formData.append('conversation_id', conversationId)
       if (caption.trim()) formData.append('caption', caption.trim())
-      const res = await fetch('/api/send-file', { method: 'POST', body: formData, credentials: 'include' })
+      const accessToken = await getAccessToken()
+      const res = await fetch('/api/send-file', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${accessToken}` },
+        body: formData,
+      })
       const data = await res.json()
       if (!res.ok) {
         setSendError(data.error || 'Erro ao enviar arquivo')
@@ -79,9 +91,10 @@ export default function TakeoverPanel({ conversationId, initialMode, clientName 
 
     if (!text.trim()) return
     setSending(true)
+    const accessToken = await getAccessToken()
     const res = await fetch('/api/send-message', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${accessToken}` },
       body: JSON.stringify({ conversation_id: conversationId, text: text.trim() }),
     })
     const data = await res.json()

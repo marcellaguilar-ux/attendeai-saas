@@ -1,17 +1,30 @@
-import { createClient } from '@/lib/supabase-server'
+import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { NextResponse } from 'next/server'
 
 const META_PHONE_NUMBER_ID = process.env.META_PHONE_NUMBER_ID_PINGO_DOCE || ''
 const META_ACCESS_TOKEN = process.env.META_ACCESS_TOKEN_PINGO_DOCE || ''
 const META_API = 'https://graph.facebook.com/v21.0'
 
+function getAuthToken(req: Request): string | null {
+  const h = req.headers.get('authorization')
+  return h?.startsWith('Bearer ') ? h.slice(7) : null
+}
+
 export async function POST(req: Request) {
-  const supabase = await createClient()
-  const { data: { user }, error: authError } = await supabase.auth.getUser()
-  if (!user) {
-    console.error('[send-file] Auth failed:', authError?.message || 'no user')
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
+  const token = getAuthToken(req)
+  if (!token) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const sb = createSupabaseClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+  )
+  const { data: { user } } = await sb.auth.getUser(token)
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const supabase = createSupabaseClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.SUPABASE_SERVICE_ROLE_KEY!,
+  )
 
   const { data: userData } = await supabase
     .from('users').select('barbershop_id').eq('id', user.id).single()
