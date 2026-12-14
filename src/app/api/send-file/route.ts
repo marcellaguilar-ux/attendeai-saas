@@ -60,33 +60,22 @@ export async function POST(req: Request) {
   const whatsappType = isImage ? 'image' : 'document'
 
   try {
-    // Step 1: Upload media to Meta via Resumable Upload API
-    // Create upload session
-    const sessionRes = await fetch(
-      `${META_API}/app/uploads?file_length=${file.size}&file_type=${encodeURIComponent(mimeType)}&access_token=${META_ACCESS_TOKEN}`,
-      { method: 'POST' },
-    )
-    const sessionData = await sessionRes.json() as { id?: string; error?: { message: string } }
-    if (!sessionData.id) {
-      console.error('[send-file] Upload session failed:', sessionData)
-      return NextResponse.json({ error: 'Failed to create upload session' }, { status: 502 })
-    }
-
-    // Upload file bytes
+    // Step 1: Upload media via WhatsApp Media API (multipart/form-data)
     const fileBuffer = Buffer.from(await file.arrayBuffer())
-    const uploadRes = await fetch(`${META_API}/${sessionData.id}`, {
+    const uploadForm = new FormData()
+    uploadForm.append('messaging_product', 'whatsapp')
+    uploadForm.append('type', mimeType)
+    uploadForm.append('file', new Blob([fileBuffer], { type: mimeType }), file.name)
+
+    const uploadRes = await fetch(`${META_API}/${META_PHONE_NUMBER_ID}/media`, {
       method: 'POST',
-      headers: {
-        'Authorization': `OAuth ${META_ACCESS_TOKEN}`,
-        'file_offset': '0',
-        'Content-Type': mimeType,
-      },
-      body: fileBuffer,
+      headers: { 'Authorization': `Bearer ${META_ACCESS_TOKEN}` },
+      body: uploadForm,
     })
-    const uploadData = await uploadRes.json() as { h?: string; error?: { message: string } }
-    if (!uploadData.h) {
-      console.error('[send-file] File upload failed:', uploadData)
-      return NextResponse.json({ error: 'Failed to upload file' }, { status: 502 })
+    const uploadData = await uploadRes.json() as { id?: string; error?: { message: string } }
+    if (!uploadData.id) {
+      console.error('[send-file] Media upload failed:', uploadData)
+      return NextResponse.json({ error: 'Failed to upload media' }, { status: 502 })
     }
 
     // Step 2: Send media message via WhatsApp
@@ -98,10 +87,10 @@ export async function POST(req: Request) {
     }
 
     if (isImage) {
-      messagePayload.image = { id: uploadData.h, ...(caption ? { caption } : {}) }
+      messagePayload.image = { id: uploadData.id, ...(caption ? { caption } : {}) }
     } else {
       messagePayload.document = {
-        id: uploadData.h,
+        id: uploadData.id,
         filename: file.name,
         ...(caption ? { caption } : {}),
       }
