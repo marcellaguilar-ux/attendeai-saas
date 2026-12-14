@@ -1,42 +1,14 @@
-import { createClient as createBrowserClient } from '@supabase/supabase-js'
+import { createClient } from '@/lib/supabase-server'
 import { NextResponse } from 'next/server'
 
-function getEnvOrThrow(key: string): string {
-  const val = process.env[key]
-  if (!val) throw new Error(`${key} environment variable is required`)
-  return val
-}
-
-const META_PHONE_NUMBER_ID = getEnvOrThrow('META_PHONE_NUMBER_ID_PINGO_DOCE')
-const META_ACCESS_TOKEN = getEnvOrThrow('META_ACCESS_TOKEN_PINGO_DOCE')
+const META_PHONE_NUMBER_ID = process.env.META_PHONE_NUMBER_ID_PINGO_DOCE || ''
+const META_ACCESS_TOKEN = process.env.META_ACCESS_TOKEN_PINGO_DOCE || ''
 const META_API = 'https://graph.facebook.com/v21.0'
 
-async function getAuthenticatedUser(req: Request) {
-  const authHeader = req.headers.get('authorization')
-  if (!authHeader?.startsWith('Bearer ')) {
-    return null
-  }
-  const token = authHeader.slice(7)
-  const sb = createBrowserClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-  )
-  const { data: { user } } = await sb.auth.getUser(token)
-  return user
-}
-
-function getServiceClient() {
-  return createBrowserClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!,
-  )
-}
-
 export async function POST(req: Request) {
-  const user = await getAuthenticatedUser(req)
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-
-  const supabase = getServiceClient()
 
   const { data: userData } = await supabase
     .from('users').select('barbershop_id').eq('id', user.id).single()
@@ -59,6 +31,10 @@ export async function POST(req: Request) {
     .single()
 
   if (!conv) return NextResponse.json({ error: 'Conversation not found' }, { status: 404 })
+
+  if (!META_PHONE_NUMBER_ID || !META_ACCESS_TOKEN) {
+    return NextResponse.json({ error: 'Meta API not configured' }, { status: 500 })
+  }
 
   const phone = conv.client_whatsapp.replace(/\D/g, '')
 
