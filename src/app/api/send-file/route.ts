@@ -58,7 +58,7 @@ export async function POST(req: Request) {
 
     // Upload file bytes
     const fileBuffer = Buffer.from(await file.arrayBuffer())
-    const uploadRes = await fetch(sessionData.id, {
+    const uploadRes = await fetch(`${META_API}/${sessionData.id}`, {
       method: 'POST',
       headers: {
         'Authorization': `OAuth ${META_ACCESS_TOKEN}`,
