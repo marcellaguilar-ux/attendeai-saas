@@ -1,20 +1,13 @@
 import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { NextResponse } from 'next/server'
 
-function getEnvOrThrow(key: string): string {
-  const val = process.env[key]
-  if (!val) throw new Error(`${key} environment variable is required`)
-  return val
-}
-
-const VPS_URL = process.env.VPS_SEND_URL || 'https://bia.swipee.com.br/send'
-const VPS_API_KEY = process.env.INTERNAL_API_KEY || process.env.VPS_API_KEY || ''
+const META_PHONE_NUMBER_ID = process.env.META_PHONE_NUMBER_ID_PINGO_DOCE || ''
+const META_ACCESS_TOKEN = process.env.META_ACCESS_TOKEN_PINGO_DOCE || ''
+const META_API = 'https://graph.facebook.com/v21.0'
 
 async function getAuthenticatedUser(req: Request) {
   const authHeader = req.headers.get('authorization')
-  if (!authHeader?.startsWith('Bearer ')) {
-    return null
-  }
+  if (!authHeader?.startsWith('Bearer ')) return null
   const token = authHeader.slice(7)
   const sb = createSupabaseClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -52,22 +45,39 @@ export async function POST(req: Request) {
 
   if (!conv) return NextResponse.json({ error: 'Conversation not found' }, { status: 404 })
 
-  // Envia pelo WhatsApp via VPS
-  let vpsStatus = 'ok'
-  let vpsBody = ''
-  try {
-    const vpsRes = await fetch(VPS_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-api-key': VPS_API_KEY },
-      body: JSON.stringify({ number: conv.client_whatsapp, text: text.trim() }),
-      signal: AbortSignal.timeout(8000),
-    })
-    vpsBody = await vpsRes.text()
-    vpsStatus = `${vpsRes.status}: ${vpsBody}`
-  } catch (e) {
-    vpsStatus = `error: ${(e as Error).message}`
-    console.error('[send-message] VPS error:', e)
+  if (!META_PHONE_NUMBER_ID || !META_ACCESS_TOKEN) {
+    return NextResponse.json({ error: 'Meta API not configured' }, { status: 500 })
   }
 
-  return NextResponse.json({ ok: true, vps: vpsStatus, url: VPS_URL })
+  const phone = conv.client_whatsapp.replace(/\D/g, '')
+
+  try {
+    const res = await fetch(`${META_API}/${META_PHONE_NUMBER_ID}/messages`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${META_ACCESS_TOKEN}`,
+      },
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: phone,
+        type: 'text',
+        text: { body: text.trim() },
+      }),
+      signal: AbortSignal.timeout(10000),
+    })
+
+    const data = await res.json() as { messages?: unknown[]; error?: { message: string } }
+
+    if (!res.ok || !data.messages) {
+      console.error('[send-message] Meta API error:', data)
+      return NextResponse.json({ error: data.error?.message || 'Failed to send' }, { status: 502 })
+    }
+
+    return NextResponse.json({ ok: true })
+  } catch (e) {
+    console.error('[send-message] Error:', e)
+    return NextResponse.json({ error: 'Internal error' }, { status: 500 })
+  }
 }
