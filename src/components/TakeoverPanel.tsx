@@ -64,7 +64,7 @@ export default function TakeoverPanel({ conversationId, initialMode, clientName 
       formData.append('file', selectedFile)
       formData.append('conversation_id', conversationId)
       if (caption.trim()) formData.append('caption', caption.trim())
-      const res = await fetch('/api/send-file', { method: 'POST', body: formData })
+      const res = await fetch('/api/send-file', { method: 'POST', body: formData, credentials: 'include' })
       const data = await res.json()
       if (!res.ok) {
         setSendError(data.error || 'Erro ao enviar arquivo')

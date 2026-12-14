@@ -7,8 +7,11 @@ const META_API = 'https://graph.facebook.com/v21.0'
 
 export async function POST(req: Request) {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const { data: { user }, error: authError } = await supabase.auth.getUser()
+  if (!user) {
+    console.error('[send-message] Auth failed:', authError?.message || 'no user')
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
 
   const { conversation_id, text } = await req.json()
   if (!conversation_id || !text?.trim()) return NextResponse.json({ error: 'Missing fields' }, { status: 400 })

@@ -7,8 +7,11 @@ const META_API = 'https://graph.facebook.com/v21.0'
 
 export async function POST(req: Request) {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const { data: { user }, error: authError } = await supabase.auth.getUser()
+  if (!user) {
+    console.error('[send-file] Auth failed:', authError?.message || 'no user')
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
 
   const { data: userData } = await supabase
     .from('users').select('barbershop_id').eq('id', user.id).single()
