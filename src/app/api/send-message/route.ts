@@ -1,4 +1,4 @@
-import { createClient } from '@/lib/supabase-server'
+import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { NextResponse } from 'next/server'
 
 function getEnvOrThrow(key: string): string {
@@ -7,13 +7,35 @@ function getEnvOrThrow(key: string): string {
   return val
 }
 
-const VPS_URL = getEnvOrThrow('VPS_SEND_URL')
-const VPS_API_KEY = getEnvOrThrow('VPS_API_KEY')
+const VPS_URL = process.env.VPS_SEND_URL || 'https://bia.swipee.com.br/send'
+const VPS_API_KEY = process.env.INTERNAL_API_KEY || process.env.VPS_API_KEY || ''
+
+async function getAuthenticatedUser(req: Request) {
+  const authHeader = req.headers.get('authorization')
+  if (!authHeader?.startsWith('Bearer ')) {
+    return null
+  }
+  const token = authHeader.slice(7)
+  const sb = createSupabaseClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+  )
+  const { data: { user } } = await sb.auth.getUser(token)
+  return user
+}
+
+function getServiceClient() {
+  return createSupabaseClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.SUPABASE_SERVICE_ROLE_KEY!,
+  )
+}
 
 export async function POST(req: Request) {
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
+  const user = await getAuthenticatedUser(req)
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const supabase = getServiceClient()
 
   const { conversation_id, text } = await req.json()
   if (!conversation_id || !text?.trim()) return NextResponse.json({ error: 'Missing fields' }, { status: 400 })
@@ -30,27 +52,22 @@ export async function POST(req: Request) {
 
   if (!conv) return NextResponse.json({ error: 'Conversation not found' }, { status: 404 })
 
-  // Envia pelo WhatsApp via VPS (silencioso se falhar — número pode estar offline)
+  // Envia pelo WhatsApp via VPS
+  let vpsStatus = 'ok'
+  let vpsBody = ''
   try {
-    await fetch(VPS_URL, {
+    const vpsRes = await fetch(VPS_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': VPS_API_KEY },
-      body: JSON.stringify({ phone: conv.client_whatsapp, text: text.trim() }),
+      body: JSON.stringify({ number: conv.client_whatsapp, text: text.trim() }),
       signal: AbortSignal.timeout(8000),
     })
+    vpsBody = await vpsRes.text()
+    vpsStatus = `${vpsRes.status}: ${vpsBody}`
   } catch (e) {
+    vpsStatus = `error: ${(e as Error).message}`
     console.error('[send-message] VPS error:', e)
   }
 
-  // Salva no histórico como mensagem do atendente humano
-  await supabase.from('messages').insert({
-    conversation_id,
-    role: 'human',
-    content: text.trim(),
-  })
-  await supabase.from('conversations')
-    .update({ last_message_at: new Date().toISOString() })
-    .eq('id', conversation_id)
-
-  return NextResponse.json({ ok: true })
+  return NextResponse.json({ ok: true, vps: vpsStatus, url: VPS_URL })
 }
