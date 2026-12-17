@@ -1,12 +1,17 @@
 import { NextResponse } from 'next/server'
+import { createClient } from '@supabase/supabase-js'
 import crypto from 'crypto'
 
-const AGENT_BASES: Record<string, string> = {
-  'd9f37169-8894-461c-96c2-8d4ec54dfb78': 'http://129.121.39.54:8084', // Pingo Doce
+const META_API_BASE = 'https://graph.facebook.com/v21.0'
+
+const META_CONFIGS: Record<string, { phoneNumberId: string; accessToken: string }> = {
+  'd9f37169-8894-461c-96c2-8d4ec54dfb78': {
+    phoneNumberId: process.env.META_PHONE_NUMBER_ID_PINGO_DOCE || '',
+    accessToken: process.env.META_ACCESS_TOKEN_PINGO_DOCE || '',
+  },
 }
 
 const SECRET = process.env.NOTIFY_ORDER_SECRET || ''
-const INTERNAL_API_KEY = process.env.INTERNAL_API_KEY || process.env.VPS_API_KEY || ''
 if (!SECRET) throw new Error('NOTIFY_ORDER_SECRET environment variable is required')
 
 const ALLOWED_ORIGINS = [
@@ -40,6 +45,22 @@ setInterval(() => {
   }
 }, 300_000)
 
+async function trackMetaUsage(barbershopId: string, type: 'template' | 'sent') {
+  try {
+    if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) return
+    const supabase = createClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL,
+      process.env.SUPABASE_SERVICE_ROLE_KEY,
+    )
+    await supabase.rpc('increment_meta_usage', {
+      p_barbershop_id: barbershopId,
+      p_type: type,
+    })
+  } catch {
+    // non-critical
+  }
+}
+
 export async function POST(req: Request) {
   const origin = req.headers.get('origin') || ''
   const referer = req.headers.get('referer') || ''
@@ -66,22 +87,79 @@ export async function POST(req: Request) {
   if (!number) return NextResponse.json({ error: 'Missing number' }, { status: 400 })
   if (!barbershop_id) return NextResponse.json({ error: 'Missing barbershop_id' }, { status: 400 })
 
-  const agentBase = AGENT_BASES[barbershop_id]
-  if (!agentBase) return NextResponse.json({ error: 'Agent not configured' }, { status: 404 })
-
-  try {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-    if (INTERNAL_API_KEY) headers['x-api-key'] = INTERNAL_API_KEY
-    const res = await fetch(`${agentBase}/send-template`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ number, template, params, fallback_text }),
-      signal: AbortSignal.timeout(10000),
-    })
-    const data = await res.json()
-    return NextResponse.json({ ok: true, data })
-  } catch (e: any) {
-    console.error('[notify-order] Error:', e.message)
-    return NextResponse.json({ error: 'Failed to send' }, { status: 502 })
+  const meta = META_CONFIGS[barbershop_id]
+  if (!meta) return NextResponse.json({ error: 'Agent not configured' }, { status: 404 })
+  if (!meta.phoneNumberId || !meta.accessToken) {
+    return NextResponse.json({ error: 'Meta API not configured' }, { status: 500 })
   }
+
+  const phone = String(number).replace(/\D/g, '')
+  const metaHeaders = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${meta.accessToken}`,
+  }
+
+  // 1. Try sending approved WhatsApp template directly via Meta Cloud API
+  if (template) {
+    try {
+      const components = Array.isArray(params) && params.length > 0
+        ? [{
+            type: 'body',
+            parameters: params.map((p: unknown) => ({ type: 'text', text: String(p) })),
+          }]
+        : []
+
+      const res = await fetch(`${META_API_BASE}/${meta.phoneNumberId}/messages`, {
+        method: 'POST',
+        headers: metaHeaders,
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: phone,
+          type: 'template',
+          template: { name: template, language: { code: 'pt_BR' }, components },
+        }),
+        signal: AbortSignal.timeout(10000),
+      })
+
+      const data = await res.json() as { messages?: unknown[]; error?: { message: string } }
+      if (res.ok && data.messages) {
+        await trackMetaUsage(barbershop_id, 'template')
+        return NextResponse.json({ ok: true, status: 'enviado', data })
+      }
+      console.error('[notify-order] Template failed, trying fallback:', data?.error?.message)
+    } catch (e: unknown) {
+      console.error('[notify-order] Template exception:', e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  // 2. Fallback to plain text message if template failed or wasn't provided
+  if (fallback_text) {
+    try {
+      const res = await fetch(`${META_API_BASE}/${meta.phoneNumberId}/messages`, {
+        method: 'POST',
+        headers: metaHeaders,
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: phone,
+          type: 'text',
+          text: { preview_url: false, body: String(fallback_text) },
+        }),
+        signal: AbortSignal.timeout(10000),
+      })
+      const data = await res.json() as { messages?: unknown[]; error?: { message: string } }
+      if (res.ok && data.messages) {
+        await trackMetaUsage(barbershop_id, 'sent')
+        return NextResponse.json({ ok: true, status: 'enviado_fallback', data })
+      }
+      console.error('[notify-order] Fallback failed:', data?.error?.message)
+      return NextResponse.json({ error: data?.error?.message || 'Failed to send' }, { status: 502 })
+    } catch (e: unknown) {
+      console.error('[notify-order] Fallback exception:', e instanceof Error ? e.message : String(e))
+      return NextResponse.json({ error: 'Failed to send' }, { status: 502 })
+    }
+  }
+
+  return NextResponse.json({ error: 'Failed to send template' }, { status: 502 })
 }
