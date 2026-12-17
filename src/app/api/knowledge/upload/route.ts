@@ -1,11 +1,36 @@
 import { createClient } from '@/lib/supabase-server'
+import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 import { embed, chunkText } from '@/lib/embed'
 
-export async function POST(req: NextRequest) {
+async function getAuthenticatedContext(req: NextRequest) {
+  const authHeader = req.headers.get('authorization')
+  const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null
+
+  if (token) {
+    const sbAuth = createSupabaseClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    )
+    const { data: { user } } = await sbAuth.auth.getUser(token)
+    if (!user) return null
+    const supabase = createSupabaseClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.SUPABASE_SERVICE_ROLE_KEY!,
+    )
+    return { supabase, user }
+  }
+
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!user) return null
+  return { supabase, user }
+}
+
+export async function POST(req: NextRequest) {
+  const ctx = await getAuthenticatedContext(req)
+  if (!ctx) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const { supabase, user } = ctx
 
   const { data: userData } = await supabase
     .from('users').select('barbershop_id').eq('id', user.id).single()
@@ -24,10 +49,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Nome do documento excede 200 caracteres' }, { status: 400 })
   }
 
-  const chunks = chunkText(content)
-  if (chunks.length === 0) {
-    return NextResponse.json({ error: 'Conteúdo muito curto ou vazio' }, { status: 400 })
-  }
+  const rawChunks = chunkText(content)
+  const chunks = rawChunks.length > 0 ? rawChunks : [content.trim()]
 
   // Embeddings em paralelo (máx 5 simultâneos para não estourar rate limit)
   const rows: { barbershop_id: string; doc_name: string; content: string; embedding: string }[] = []
@@ -43,6 +66,13 @@ export async function POST(req: NextRequest) {
       })
     }
   }
+
+  // Replace existing chunks if a document with the same name already exists
+  await supabase
+    .from('knowledge_chunks')
+    .delete()
+    .eq('barbershop_id', userData.barbershop_id)
+    .eq('doc_name', doc_name.trim())
 
   const { error } = await supabase.from('knowledge_chunks').insert(rows)
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })

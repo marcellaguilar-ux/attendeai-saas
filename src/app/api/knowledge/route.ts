@@ -1,11 +1,36 @@
 import { createClient } from '@/lib/supabase-server'
+import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 
-// GET — lista documentos da barbearia (agrupados por doc_name)
-export async function GET() {
+async function getAuthenticatedContext(req: NextRequest) {
+  const authHeader = req.headers.get('authorization')
+  const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null
+
+  if (token) {
+    const sbAuth = createSupabaseClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    )
+    const { data: { user } } = await sbAuth.auth.getUser(token)
+    if (!user) return null
+    const supabase = createSupabaseClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.SUPABASE_SERVICE_ROLE_KEY!,
+    )
+    return { supabase, user }
+  }
+
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!user) return null
+  return { supabase, user }
+}
+
+// GET — lista documentos da barbearia (agrupados por doc_name)
+export async function GET(req: NextRequest) {
+  const ctx = await getAuthenticatedContext(req)
+  if (!ctx) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const { supabase, user } = ctx
 
   const { data: userData } = await supabase
     .from('users').select('barbershop_id').eq('id', user.id).single()
@@ -31,9 +56,9 @@ export async function GET() {
 
 // DELETE — remove todos os chunks de um documento
 export async function DELETE(req: NextRequest) {
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const ctx = await getAuthenticatedContext(req)
+  if (!ctx) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const { supabase, user } = ctx
 
   const { data: userData } = await supabase
     .from('users').select('barbershop_id').eq('id', user.id).single()
