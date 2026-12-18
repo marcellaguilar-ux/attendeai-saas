@@ -14,13 +14,9 @@ const META_CONFIGS: Record<string, { phoneNumberId: string; accessToken: string 
 const SECRET = process.env.NOTIFY_ORDER_SECRET || ''
 if (!SECRET) throw new Error('NOTIFY_ORDER_SECRET environment variable is required')
 
-const ALLOWED_ORIGINS = [
-  'https://attendeai.ia.br',
-  'https://web-pink-eta-99.vercel.app',
-]
-
 // Rate limiting: max 20 requests per minute per IP
 const rateLimitMap = new Map<string, { count: number; resetAt: number }>()
+const notifiedOrders = new Map<string, number>()
 const RATE_LIMIT = 20
 const RATE_WINDOW = 60_000 // 1 minute
 
@@ -43,15 +39,22 @@ setInterval(() => {
   for (const [key, val] of rateLimitMap) {
     if (now > val.resetAt) rateLimitMap.delete(key)
   }
+  for (const [key, ts] of notifiedOrders) {
+    if (now - ts > 600_000) notifiedOrders.delete(key)
+  }
 }, 300_000)
+
+function getSupabaseAdmin() {
+  return createClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.SUPABASE_SERVICE_ROLE_KEY!,
+  )
+}
 
 async function trackMetaUsage(barbershopId: string, type: 'template' | 'sent') {
   try {
     if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) return
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL,
-      process.env.SUPABASE_SERVICE_ROLE_KEY,
-    )
+    const supabase = getSupabaseAdmin()
     await supabase.rpc('increment_meta_usage', {
       p_barbershop_id: barbershopId,
       p_type: type,
@@ -62,29 +65,15 @@ async function trackMetaUsage(barbershopId: string, type: 'template' | 'sent') {
 }
 
 export async function POST(req: Request) {
-  const origin = req.headers.get('origin') || ''
-  const referer = req.headers.get('referer') || ''
   const ip = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown'
-  const body = await req.json()
-  const { secret, barbershop_id, number, template, params, fallback_text } = body
-
-  // Auth: either valid secret (server-to-server) or exact allowed origin (browser)
-  let hasValidSecret = false
-  if (secret && typeof secret === 'string' && secret.length === SECRET.length) {
-    hasValidSecret = crypto.timingSafeEqual(Buffer.from(secret), Buffer.from(SECRET))
-  }
-  const hasAllowedOrigin = ALLOWED_ORIGINS.some(o => origin === o || referer.startsWith(o + '/'))
-
-  if (!hasValidSecret && !hasAllowedOrigin) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
-
-  // Rate limit
   if (isRateLimited(ip)) {
     return NextResponse.json({ error: 'Too many requests' }, { status: 429 })
   }
 
-  if (!number) return NextResponse.json({ error: 'Missing number' }, { status: 400 })
+  const body = await req.json().catch(() => ({}))
+  const { secret, barbershop_id, order_id } = body
+  let { number, template, params, fallback_text } = body
+
   if (!barbershop_id) return NextResponse.json({ error: 'Missing barbershop_id' }, { status: 400 })
 
   const meta = META_CONFIGS[barbershop_id]
@@ -92,6 +81,72 @@ export async function POST(req: Request) {
   if (!meta.phoneNumberId || !meta.accessToken) {
     return NextResponse.json({ error: 'Meta API not configured' }, { status: 500 })
   }
+
+  // Auth mode 1: server-to-server secret
+  let authorized = false
+  if (secret && typeof secret === 'string' && secret.length === SECRET.length) {
+    authorized = crypto.timingSafeEqual(Buffer.from(secret), Buffer.from(SECRET))
+  }
+
+  // Auth mode 2: authenticated dashboard user (Bearer JWT scoped to barbershop_id)
+  if (!authorized) {
+    const authHeader = req.headers.get('authorization') || ''
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null
+    if (token) {
+      const sbAuth = createClient(
+        process.env.NEXT_PUBLIC_SUPABASE_URL!,
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+      )
+      const { data: { user } } = await sbAuth.auth.getUser(token)
+      if (user) {
+        const supabase = getSupabaseAdmin()
+        const { data: userData } = await supabase
+          .from('users')
+          .select('barbershop_id')
+          .eq('id', user.id)
+          .single()
+        if (userData?.barbershop_id === barbershop_id) {
+          authorized = true
+        }
+      }
+    }
+  }
+
+  // Auth mode 3: public digital menu order confirmation (verified against recent DB order)
+  if (!authorized) {
+    if (!order_id || typeof order_id !== 'string' || template !== 'pedido_recebido') {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+    if (notifiedOrders.has(order_id)) {
+      return NextResponse.json({ ok: true, status: 'already_notified' })
+    }
+
+    const supabase = getSupabaseAdmin()
+    const { data: order } = await supabase
+      .from('menu_orders')
+      .select('id, barbershop_id, source, client_name, client_whatsapp, numero_pedido, created_at')
+      .eq('id', order_id)
+      .eq('barbershop_id', barbershop_id)
+      .eq('source', 'cardapio_digital')
+      .single()
+
+    if (!order || !order.client_whatsapp) {
+      return NextResponse.json({ error: 'Order not found' }, { status: 404 })
+    }
+    const ageMs = Date.now() - new Date(order.created_at).getTime()
+    if (ageMs > 3 * 60_000) {
+      return NextResponse.json({ error: 'Order notification window expired' }, { status: 403 })
+    }
+
+    // Use trusted DB values only (never arbitrary client-supplied number or text)
+    number = order.client_whatsapp
+    params = [order.client_name || 'Cliente', order.numero_pedido || '-']
+    fallback_text = `*Pingo Doce* — Pedido #${order.numero_pedido || '-'}\n\nSeu pedido foi *recebido* e logo será preparado!`
+    notifiedOrders.set(order_id, Date.now())
+    authorized = true
+  }
+
+  if (!number) return NextResponse.json({ error: 'Missing number' }, { status: 400 })
 
   const phone = String(number).replace(/\D/g, '')
   const metaHeaders = {
