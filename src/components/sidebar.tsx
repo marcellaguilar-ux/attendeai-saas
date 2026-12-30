@@ -154,18 +154,20 @@ export default function Sidebar({ barbershop, plano }: { barbershop?: Barbershop
         )}
       </nav>
 
-      {/* Perfil Público */}
+      {/* Perfil Público / Cardápio Digital */}
       {barbershop?.slug && (
         <div style={{ padding: '0 8px 8px', display: 'flex', flexDirection: 'column', gap: 4 }}>
-          <a href={`/${barbershop.slug}`} target="_blank" rel="noopener noreferrer" style={{
-            display: 'flex', alignItems: 'center', gap: 9, padding: '9px 12px',
-            borderRadius: 10, fontSize: 13.5, letterSpacing: '-0.01em', fontWeight: 400,
-            color: 'var(--dash-accent)', textDecoration: 'none',
-            border: '1px solid var(--dash-accent-border)', transition: 'background .15s, border-color .15s',
-          }}>
-            <ExternalLink style={{ width: 15, height: 15, flexShrink: 0 }} />
-            Perfil Público
-          </a>
+          {!isCafe && (
+            <a href={`/${barbershop.slug}`} target="_blank" rel="noopener noreferrer" style={{
+              display: 'flex', alignItems: 'center', gap: 9, padding: '9px 12px',
+              borderRadius: 10, fontSize: 13.5, letterSpacing: '-0.01em', fontWeight: 400,
+              color: 'var(--dash-accent)', textDecoration: 'none',
+              border: '1px solid var(--dash-accent-border)', transition: 'background .15s, border-color .15s',
+            }}>
+              <ExternalLink style={{ width: 15, height: 15, flexShrink: 0 }} />
+              Perfil Público
+            </a>
+          )}
           {isCafe && (
             <a href={`/${barbershop.slug}/cardapio`} target="_blank" rel="noopener noreferrer" style={{
               display: 'flex', alignItems: 'center', gap: 9, padding: '9px 12px',
