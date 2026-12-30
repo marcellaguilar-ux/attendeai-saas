@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation'
 import Link from 'next/link'
 import { ArrowLeft, MessageCircle, User } from 'lucide-react'
 import TakeoverPanel from '@/components/TakeoverPanel'
+import ChatMessageContent from '@/components/ChatMessageContent'
 
 export default async function ConversaPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
@@ -181,7 +182,7 @@ export default async function ConversaPage({ params }: { params: Promise<{ id: s
                     letterSpacing: '-0.01em',
                     whiteSpace: 'pre-wrap',
                   }}>
-                    {msg.content}
+                    <ChatMessageContent content={msg.content} />
                   </div>
                 </div>
               )
