@@ -9,19 +9,28 @@ type OrderItem = {
 }
 type Order = {
   id: string; barbershop_id: string; table_id: string | null
-  source: string; client_name: string | null; status: string
-  total: number; notes: string | null; created_at: string
+  source: string; channel?: string | null; client_name: string | null; status: string
+  total: number; pagamento?: string | null; paid?: boolean; notes: string | null; created_at: string
   menu_order_items: OrderItem[]
 }
 
+const PAYMENT_OPTIONS = [
+  { value: '', label: 'A definir' },
+  { value: 'dinheiro', label: 'Dinheiro' },
+  { value: 'pix', label: 'Pix' },
+  { value: 'cartao_credito', label: 'Cartão de Crédito' },
+  { value: 'cartao_debito', label: 'Cartão de Débito' },
+]
+
 const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string; icon: typeof Clock }> = {
-  recebido:   { label: 'Recebido',   color: '#5b9cff', bg: 'rgba(91,156,255,0.1)',  icon: Clock },
-  em_preparo: { label: 'Em Preparo', color: '#f5a623', bg: 'rgba(245,166,35,0.1)',  icon: ChefHat },
-  pronto:     { label: 'Pronto',     color: 'var(--dash-accent)', bg: 'rgba(0,229,160,0.1)',   icon: CheckCircle },
-  entregue:   { label: 'Entregue',   color: 'var(--dash-text-muted)', bg: 'rgba(108,120,132,0.1)', icon: Package },
-  cancelado:  { label: 'Cancelado',  color: '#ff6079', bg: 'rgba(255,96,121,0.1)',  icon: XCircle },
+  recebido:   { label: 'Recebido',     color: '#5b9cff', bg: 'rgba(91,156,255,0.1)',  icon: Clock },
+  aceito:     { label: 'Aceito',       color: '#3b82f6', bg: 'rgba(59,130,246,0.12)', icon: CheckCircle },
+  em_preparo: { label: 'Em Preparo',   color: '#f5a623', bg: 'rgba(245,166,35,0.1)',  icon: ChefHat },
+  pronto:     { label: 'Indo p/ mesa', color: 'var(--dash-accent)', bg: 'rgba(0,229,160,0.1)', icon: CheckCircle },
+  entregue:   { label: 'Entregue',     color: 'var(--dash-text-muted)', bg: 'rgba(108,120,132,0.1)', icon: Package },
+  cancelado:  { label: 'Cancelado',    color: '#ff6079', bg: 'rgba(255,96,121,0.1)',  icon: XCircle },
 }
-const STATUS_FLOW = ['recebido', 'em_preparo', 'pronto', 'entregue']
+const STATUS_FLOW = ['recebido', 'aceito', 'em_preparo', 'pronto', 'entregue']
 
 const card: React.CSSProperties = {
   background: 'var(--dash-bg-card)', border: '1px solid var(--dash-border)', borderRadius: 14, padding: 18,
@@ -45,6 +54,7 @@ export default function PedidosClient({ barbershopId, initialOrders }: {
   const supabase = createClient()
   const [orders, setOrders] = useState(initialOrders)
   const [filterStatus, setFilterStatus] = useState<string>('active')
+  const [notice, setNotice] = useState<string | null>(null)
 
   // Realtime subscription for new/updated orders
   useEffect(() => {
@@ -75,7 +85,34 @@ export default function PedidosClient({ barbershopId, initialOrders }: {
     return () => { supabase.removeChannel(channel) }
   }, [barbershopId, supabase])
 
+  async function updatePayment(orderId: string, pagamento: string | null) {
+    const { error } = await supabase.rpc('atualizar_pagamento_pedido', {
+      p_order_id: orderId,
+      p_pagamento: pagamento,
+    })
+    if (!error) {
+      setOrders(prev => prev.map(o => o.id === orderId ? { ...o, pagamento } : o))
+    }
+  }
+
   async function updateStatus(orderId: string, newStatus: string) {
+    const target = orders.find(o => o.id === orderId)
+    if (newStatus === 'entregue' && target && !target.paid && target.pagamento) {
+      const { data, error } = await supabase.rpc('registrar_pagamento_pedido', {
+        p_order_id: orderId,
+        p_pagamento: target.pagamento,
+        p_operador: 'Atendente',
+        p_marcar_entregue: true,
+      })
+      if (!error) {
+        const res = data as { caixa_aberto?: boolean } | null
+        setOrders(prev => prev.map(o => o.id === orderId ? { ...o, status: 'entregue', paid: true } : o))
+        if (res && res.caixa_aberto === false) {
+          setNotice('Pedido salvo como pago, mas não há caixa aberto no momento.')
+        }
+      }
+      return
+    }
     const { error } = await supabase
       .from('menu_orders')
       .update({ status: newStatus, updated_at: new Date().toISOString() })
@@ -92,12 +129,12 @@ export default function PedidosClient({ barbershopId, initialOrders }: {
   }
 
   const filteredOrders = filterStatus === 'active'
-    ? orders.filter(o => ['recebido', 'em_preparo', 'pronto'].includes(o.status))
+    ? orders.filter(o => ['recebido', 'aceito', 'em_preparo', 'pronto'].includes(o.status))
     : filterStatus === 'all'
     ? orders
     : orders.filter(o => o.status === filterStatus)
 
-  const activeCount = orders.filter(o => ['recebido', 'em_preparo', 'pronto'].includes(o.status)).length
+  const activeCount = orders.filter(o => ['recebido', 'aceito', 'em_preparo', 'pronto'].includes(o.status)).length
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24, maxWidth: 960 }}>
@@ -111,13 +148,23 @@ export default function PedidosClient({ barbershopId, initialOrders }: {
         </p>
       </div>
 
+      {notice && (
+        <div style={{
+          padding: '10px 14px', borderRadius: 10, fontSize: 13,
+          background: 'rgba(245,166,35,0.12)', border: '1px solid rgba(245,166,35,0.35)', color: '#f5a623',
+        }}>
+          {notice}
+        </div>
+      )}
+
       {/* Status filters */}
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
         {[
           { key: 'active', label: `Ativos (${activeCount})` },
           { key: 'recebido', label: 'Recebidos' },
+          { key: 'aceito', label: 'Aceitos' },
           { key: 'em_preparo', label: 'Em Preparo' },
-          { key: 'pronto', label: 'Prontos' },
+          { key: 'pronto', label: 'Indo p/ mesa' },
           { key: 'entregue', label: 'Entregues' },
           { key: 'all', label: 'Todos' },
         ].map(f => (
@@ -179,10 +226,42 @@ export default function PedidosClient({ barbershopId, initialOrders }: {
                     ))}
                   </div>
 
-                  {/* Total */}
-                  <p style={{ color: 'var(--dash-accent)', fontSize: 15, fontWeight: 700, marginTop: 10 }}>
-                    Total: {BRL(order.total)}
-                  </p>
+                  {/* Total + Pagamento */}
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginTop: 10, flexWrap: 'wrap' }}>
+                    <p style={{ color: 'var(--dash-accent)', fontSize: 15, fontWeight: 700, margin: 0 }}>
+                      Total: {BRL(order.total)}
+                    </p>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <select
+                        value={order.pagamento || ''}
+                        disabled={order.status === 'cancelado'}
+                        onChange={e => updatePayment(order.id, e.target.value || null)}
+                        style={{
+                          background: 'var(--dash-bg-input)',
+                          border: '1px solid var(--dash-border)',
+                          borderRadius: 8,
+                          padding: '5px 8px',
+                          color: 'var(--dash-text)',
+                          fontSize: 12,
+                          fontFamily: 'inherit',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {PAYMENT_OPTIONS.map(o => (
+                          <option key={o.value} value={o.value}>{o.label}</option>
+                        ))}
+                        {order.pagamento === 'cartao' && <option value="cartao">Cartão</option>}
+                      </select>
+                      {order.paid && (
+                        <span style={{
+                          fontSize: 11, fontWeight: 600, padding: '3px 8px',
+                          borderRadius: 6, background: 'rgba(0,229,160,0.12)', color: 'var(--dash-accent)',
+                        }}>
+                          Pago
+                        </span>
+                      )}
+                    </div>
+                  </div>
 
                   {/* Status stepper */}
                   {order.status !== 'cancelado' && (

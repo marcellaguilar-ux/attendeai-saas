@@ -9,6 +9,7 @@ const ALLOWED_RPCS = new Set([
   'upsert_conversation',
   'insert_message',
   'increment_meta_usage',
+  'get_delivery_knowledge_chunks',
 ])
 
 export async function POST(req: NextRequest) {
