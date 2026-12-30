@@ -2,6 +2,7 @@
 import { ThemeProvider, useTheme } from '@/lib/theme'
 import Sidebar from '@/components/sidebar'
 import ChatNotificationListener from '@/components/ChatNotificationListener'
+import IncomingCallManager from '@/components/IncomingCallManager'
 
 type Barbershop = { id: string; nome: string; slug?: string; payment_status: string; plano: string | null }
 
@@ -61,6 +62,7 @@ function DashboardInner({ barbershop, children }: { barbershop: Barbershop; chil
         {children}
       </main>
       <ChatNotificationListener barbershopId={barbershop.id} />
+      <IncomingCallManager barbershopId={barbershop.id} />
     </div>
   )
 }
