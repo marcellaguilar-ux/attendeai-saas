@@ -25,13 +25,23 @@ function formatRecTime(sec: number) {
   return `${m}:${s}`
 }
 
+export interface SentMessage {
+  id: string
+  conversation_id: string
+  role: string
+  content: string
+  created_at: string
+}
+
 interface Props {
   conversationId: string
   initialMode: string
   clientName: string
+  onMessageSent?: (msg: SentMessage) => void
+  onModeChange?: (mode: string) => void
 }
 
-export default function TakeoverPanel({ conversationId, initialMode, clientName }: Props) {
+export default function TakeoverPanel({ conversationId, initialMode, clientName, onMessageSent, onModeChange }: Props) {
   const [mode, setMode] = useState(initialMode || 'bot')
   const [toggling, setToggling] = useState(false)
   const [text, setText] = useState('')
@@ -53,6 +63,10 @@ export default function TakeoverPanel({ conversationId, initialMode, clientName 
   const isSelectedAudio = !!selectedFile && (
     selectedFile.type.startsWith('audio/') || /\.(ogg|opus|mp3|m4a|aac|amr|webm)$/i.test(selectedFile.name)
   )
+
+  useEffect(() => {
+    setMode(initialMode || 'bot')
+  }, [initialMode])
 
   useEffect(() => {
     return () => {
@@ -77,6 +91,7 @@ export default function TakeoverPanel({ conversationId, initialMode, clientName 
       body: JSON.stringify({ conversation_id: conversationId, mode: newMode }),
     })
     setMode(newMode)
+    onModeChange?.(newMode)
     setToggling(false)
   }
 
@@ -194,9 +209,12 @@ export default function TakeoverPanel({ conversationId, initialMode, clientName 
         setSending(false)
         return
       }
+      if (data.message) {
+        onMessageSent?.(data.message as SentMessage)
+      }
       clearFile()
       setSending(false)
-      router.refresh()
+      if (!onMessageSent) router.refresh()
       return
     }
 
@@ -206,7 +224,7 @@ export default function TakeoverPanel({ conversationId, initialMode, clientName 
     const res = await fetch('/api/send-message', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${accessToken}` },
-      body: JSON.stringify({ conversation_id: conversationId, text: text.trim() }),
+      body: JSON.stringify({ conversation_id: conversationId, text: text.trim(), save_message: true }),
     })
     const data = await res.json()
     if (!res.ok) {
@@ -214,9 +232,12 @@ export default function TakeoverPanel({ conversationId, initialMode, clientName 
       setSending(false)
       return
     }
+    if (data.message) {
+      onMessageSent?.(data.message as SentMessage)
+    }
     setText('')
     setSending(false)
-    router.refresh()
+    if (!onMessageSent) router.refresh()
   }
 
   return (

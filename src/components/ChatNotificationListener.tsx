@@ -1,6 +1,5 @@
 'use client'
 import { useEffect, useRef, useState, useCallback } from 'react'
-import { usePathname, useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase'
 import { Volume2, VolumeX, MessageCircle, X } from 'lucide-react'
@@ -75,11 +74,6 @@ type ToastAlert = {
 }
 
 export default function ChatNotificationListener({ barbershopId }: { barbershopId: string }) {
-  const router = useRouter()
-  const pathname = usePathname()
-  const pathnameRef = useRef(pathname)
-  pathnameRef.current = pathname
-
   const [soundEnabled, setSoundEnabled] = useState(true)
   const soundEnabledRef = useRef(true)
   soundEnabledRef.current = soundEnabled
@@ -135,12 +129,7 @@ export default function ChatNotificationListener({ barbershopId }: { barbershopI
     })
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
     toastTimerRef.current = setTimeout(() => setToast(null), 8000)
-
-    // Se o atendente estiver na lista ou dentro da conversa, atualiza a tela automaticamente
-    if (pathnameRef.current?.startsWith('/dashboard/conversas')) {
-      router.refresh()
-    }
-  }, [router])
+  }, [])
 
   useEffect(() => {
     if (!barbershopId) return
@@ -193,19 +182,14 @@ export default function ChatNotificationListener({ barbershopId }: { barbershopI
           .order('created_at', { ascending: false })
           .limit(10)
 
-        let hasAnyNew = false
         for (const m of (newMsgs ?? []).reverse()) {
           if (seenMsgIdsRef.current.has(m.id)) continue
-          hasAnyNew = true
           if (m.role === 'user') {
             const info = convMapRef.current.get(m.conversation_id)
             notifyIncoming(m.id, m.conversation_id, info?.name || 'Cliente', m.content)
           } else {
             seenMsgIdsRef.current.add(m.id)
           }
-        }
-        if (hasAnyNew && pathnameRef.current?.startsWith('/dashboard/conversas')) {
-          router.refresh()
         }
       }
     }
@@ -251,9 +235,6 @@ export default function ChatNotificationListener({ barbershopId }: { barbershopI
             notifyIncoming(msg.id, msg.conversation_id, convInfo.name, msg.content)
           } else {
             seenMsgIdsRef.current.add(msg.id)
-            if (pathnameRef.current?.startsWith('/dashboard/conversas')) {
-              router.refresh()
-            }
           }
         },
       )
@@ -271,7 +252,7 @@ export default function ChatNotificationListener({ barbershopId }: { barbershopI
       supabase.removeChannel(convChannel)
       supabase.removeChannel(msgChannel)
     }
-  }, [barbershopId, notifyIncoming, router])
+  }, [barbershopId, notifyIncoming])
 
   function toggleSound() {
     const next = !soundEnabled

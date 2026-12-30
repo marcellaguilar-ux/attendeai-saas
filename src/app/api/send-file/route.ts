@@ -239,12 +239,15 @@ export async function POST(req: Request) {
       : isAudio ? `🎙️ ${file.name}` : `📎 ${file.name}`
     const content = (!isAudio && caption) ? `${mediaTag}\n${caption}` : mediaTag
 
+    let savedMessage = null
     if (saveMessage) {
-      await supabase.from('messages').insert({
+      const { data: inserted } = await supabase.from('messages').insert({
         conversation_id: conversationId,
         role: 'human',
         content,
-      })
+      }).select('*').single()
+      savedMessage = inserted ?? null
+
       await supabase.from('conversations')
         .update({ last_message_at: new Date().toISOString() })
         .eq('id', conversationId)
@@ -252,6 +255,7 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       ok: true,
+      message: savedMessage,
       media_url: mediaUrl,
       mime_type: metaMime,
       file_name: file.name,

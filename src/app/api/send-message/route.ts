@@ -1,3 +1,4 @@
+import { createClient } from '@/lib/supabase-server'
 import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { NextResponse } from 'next/server'
 
@@ -10,15 +11,23 @@ function getAuthToken(req: Request): string | null {
   return h?.startsWith('Bearer ') ? h.slice(7) : null
 }
 
-export async function POST(req: Request) {
+async function getAuthedUser(req: Request) {
   const token = getAuthToken(req)
-  if (!token) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (token) {
+    const sb = createSupabaseClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    )
+    const { data: { user } } = await sb.auth.getUser(token)
+    if (user) return user
+  }
+  const sbServer = await createClient()
+  const { data: { user } } = await sbServer.auth.getUser()
+  return user
+}
 
-  const sb = createSupabaseClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-  )
-  const { data: { user } } = await sb.auth.getUser(token)
+export async function POST(req: Request) {
+  const user = await getAuthedUser(req)
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const supabase = createSupabaseClient(
@@ -26,7 +35,7 @@ export async function POST(req: Request) {
     process.env.SUPABASE_SERVICE_ROLE_KEY!,
   )
 
-  const { conversation_id, text } = await req.json()
+  const { conversation_id, text, save_message } = await req.json()
   if (!conversation_id || !text?.trim()) return NextResponse.json({ error: 'Missing fields' }, { status: 400 })
 
   const { data: userData } = await supabase
@@ -46,6 +55,7 @@ export async function POST(req: Request) {
   }
 
   const phone = conv.client_whatsapp.replace(/\D/g, '')
+  const trimmed = text.trim()
 
   try {
     const res = await fetch(`${META_API}/${META_PHONE_NUMBER_ID}/messages`, {
@@ -59,7 +69,7 @@ export async function POST(req: Request) {
         recipient_type: 'individual',
         to: phone,
         type: 'text',
-        text: { body: text.trim() },
+        text: { body: trimmed },
       }),
       signal: AbortSignal.timeout(10000),
     })
@@ -71,7 +81,26 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: data.error?.message || 'Failed to send' }, { status: 502 })
     }
 
-    return NextResponse.json({ ok: true })
+    let savedMessage = null
+    if (save_message === true) {
+      const { data: inserted } = await supabase
+        .from('messages')
+        .insert({
+          conversation_id,
+          role: 'human',
+          content: trimmed,
+        })
+        .select('*')
+        .single()
+      savedMessage = inserted ?? null
+
+      await supabase
+        .from('conversations')
+        .update({ last_message_at: new Date().toISOString() })
+        .eq('id', conversation_id)
+    }
+
+    return NextResponse.json({ ok: true, message: savedMessage })
   } catch (e) {
     console.error('[send-message] Error:', e)
     return NextResponse.json({ error: 'Internal error' }, { status: 500 })
