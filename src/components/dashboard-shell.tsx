@@ -1,6 +1,7 @@
 'use client'
 import { ThemeProvider, useTheme } from '@/lib/theme'
 import Sidebar from '@/components/sidebar'
+import ChatNotificationListener from '@/components/ChatNotificationListener'
 
 type Barbershop = { id: string; nome: string; slug?: string; payment_status: string; plano: string | null }
 
@@ -59,6 +60,7 @@ function DashboardInner({ barbershop, children }: { barbershop: Barbershop; chil
       <main style={{ flex: 1, padding: 32, overflowY: 'auto', minWidth: 0 }}>
         {children}
       </main>
+      <ChatNotificationListener barbershopId={barbershop.id} />
     </div>
   )
 }
