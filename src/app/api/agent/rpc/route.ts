@@ -10,6 +10,7 @@ const ALLOWED_RPCS = new Set([
   'insert_message',
   'increment_meta_usage',
   'get_delivery_knowledge_chunks',
+  'get_store_status',
 ])
 
 export async function POST(req: NextRequest) {

@@ -1,7 +1,7 @@
 'use client'
 import { useEffect, useState, useRef, useCallback } from 'react'
 import Link from 'next/link'
-import { ArrowLeft, MessageCircle, User } from 'lucide-react'
+import { ArrowLeft, MessageCircle, User, Pencil, Check, X } from 'lucide-react'
 import { createClient } from '@/lib/supabase'
 import TakeoverPanel, { type SentMessage } from '@/components/TakeoverPanel'
 import ChatMessageContent from '@/components/ChatMessageContent'
@@ -22,6 +22,9 @@ export type MessageRow = {
   role: string
   content: string
   created_at: string
+  wa_message_id?: string | null
+  edited_content?: string | null
+  edited_at?: string | null
 }
 
 function formatTime(date: string) {
@@ -41,8 +44,58 @@ export default function ConversaDetailClient({
   const [conversa, setConversa] = useState<ConversaRow>(initialConversa)
   const [messages, setMessages] = useState<MessageRow[]>(initialMessages)
   const [realtimeLive, setRealtimeLive] = useState(false)
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null)
+  const [editDraft, setEditDraft] = useState('')
+  const [sendingEdit, setSendingEdit] = useState(false)
+  const [editError, setEditError] = useState<string | null>(null)
   const chatEndRef = useRef<HTMLDivElement>(null)
   const prevCountRef = useRef(initialMessages.length)
+
+  async function submitCorrection(origMsg: MessageRow) {
+    const trimmed = editDraft.trim()
+    if (!trimmed || sendingEdit) return
+    setSendingEdit(true)
+    setEditError(null)
+    try {
+      const supabase = createClient()
+      const { data: { session } } = await supabase.auth.getSession()
+      const res = await fetch('/api/send-message', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+        },
+        body: JSON.stringify({
+          conversation_id: conversa.id,
+          text: trimmed,
+          save_message: true,
+          reply_to_message_id: origMsg.id,
+          is_correction: true,
+        }),
+      })
+      const data = await res.json().catch(() => ({})) as { error?: string; message?: MessageRow }
+      if (!res.ok) {
+        throw new Error(data.error || 'Erro ao enviar correção pelo WhatsApp.')
+      }
+      setMessages(prev => {
+        const updated = prev.map(m =>
+          m.id === origMsg.id
+            ? { ...m, edited_content: trimmed, edited_at: new Date().toISOString() }
+            : m
+        )
+        if (data.message && !updated.some(m => m.id === data.message!.id)) {
+          return [...updated, data.message]
+        }
+        return updated
+      })
+      setEditingMsgId(null)
+      setEditDraft('')
+    } catch (e) {
+      setEditError(e instanceof Error ? e.message : 'Erro ao enviar correção.')
+    } finally {
+      setSendingEdit(false)
+    }
+  }
 
   const appendMessage = useCallback((incoming: MessageRow | SentMessage) => {
     setMessages(prev => {
@@ -110,6 +163,20 @@ export default function ConversaDetailClient({
         (payload) => {
           if (!isMounted) return
           appendMessage(payload.new as MessageRow)
+        },
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'messages',
+          filter: `conversation_id=eq.${conversa.id}`,
+        },
+        (payload) => {
+          if (!isMounted) return
+          const upd = payload.new as MessageRow
+          setMessages(prev => prev.map(m => m.id === upd.id ? { ...m, ...upd } : m))
         },
       )
       .on(
@@ -293,6 +360,33 @@ export default function ConversaDetailClient({
                     <span style={{ color: 'var(--dash-text-dim)', fontSize: 11, letterSpacing: '-0.01em' }}>
                       {isAssistant ? 'Bia' : isHumanAgent ? 'Atendente' : (conversa.client_nome || 'Cliente')} · {formatTime(msg.created_at)}
                     </span>
+                    {msg.edited_at && (
+                      <span style={{
+                        fontSize: 10, fontWeight: 600, padding: '1px 6px', borderRadius: 4,
+                        background: 'rgba(251,191,36,0.14)', color: '#fbbf24',
+                      }}>
+                        Corrigida
+                      </span>
+                    )}
+                    {isLeft && conversa.status === 'open' && !msg.content.trim().startsWith('[MEDIA:') && editingMsgId !== msg.id && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingMsgId(msg.id)
+                          setEditDraft(msg.content.replace(/^\*Correção:\*\s*/i, ''))
+                          setEditError(null)
+                        }}
+                        title="Corrigir texto e enviar retificação no WhatsApp"
+                        style={{
+                          display: 'inline-flex', alignItems: 'center', gap: 3,
+                          background: 'transparent', border: 'none', padding: '1px 5px',
+                          color: 'var(--dash-text-muted)', fontSize: 10.5, cursor: 'pointer',
+                          fontFamily: 'inherit', borderRadius: 4,
+                        }}
+                      >
+                        <Pencil style={{ width: 10, height: 10 }} /> Editar
+                      </button>
+                    )}
                     {!isLeft && (
                       <div style={{
                         width: 20,
@@ -328,6 +422,59 @@ export default function ConversaDetailClient({
                     whiteSpace: 'pre-wrap',
                   }}>
                     <ChatMessageContent content={msg.content} />
+                    {editingMsgId === msg.id && (
+                      <div style={{
+                        marginTop: 10, paddingTop: 10, borderTop: '1px dashed var(--dash-border)',
+                        display: 'flex', flexDirection: 'column', gap: 8,
+                      }}>
+                        <textarea
+                          value={editDraft}
+                          onChange={e => setEditDraft(e.target.value)}
+                          rows={3}
+                          style={{
+                            width: '100%', boxSizing: 'border-box',
+                            background: 'var(--dash-bg-card)', border: '1px solid var(--dash-border-input)',
+                            borderRadius: 8, padding: '8px 10px', color: 'var(--dash-text)',
+                            fontSize: 13, fontFamily: 'inherit', outline: 'none', resize: 'vertical',
+                          }}
+                        />
+                        <p style={{ margin: 0, fontSize: 11, color: 'var(--dash-text-muted)' }}>
+                          Pela regra oficial do WhatsApp Business, enviaremos a correção respondendo diretamente a esta mensagem.
+                        </p>
+                        {editError && (
+                          <p style={{ margin: 0, fontSize: 11.5, color: '#ef4444' }}>{editError}</p>
+                        )}
+                        <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
+                          <button
+                            type="button"
+                            onClick={() => { setEditingMsgId(null); setEditError(null) }}
+                            disabled={sendingEdit}
+                            style={{
+                              display: 'inline-flex', alignItems: 'center', gap: 4,
+                              padding: '5px 10px', borderRadius: 7, border: '1px solid var(--dash-border)',
+                              background: 'transparent', color: 'var(--dash-text-secondary)',
+                              fontSize: 12, cursor: 'pointer', fontFamily: 'inherit',
+                            }}
+                          >
+                            <X style={{ width: 12, height: 12 }} /> Cancelar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => submitCorrection(msg)}
+                            disabled={sendingEdit || !editDraft.trim()}
+                            style={{
+                              display: 'inline-flex', alignItems: 'center', gap: 4,
+                              padding: '5px 10px', borderRadius: 7, border: 'none',
+                              background: 'var(--dash-accent)', color: '#000',
+                              fontSize: 12, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
+                              opacity: sendingEdit ? 0.6 : 1,
+                            }}
+                          >
+                            <Check style={{ width: 12, height: 12 }} /> {sendingEdit ? 'Enviando...' : 'Enviar correção'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               )

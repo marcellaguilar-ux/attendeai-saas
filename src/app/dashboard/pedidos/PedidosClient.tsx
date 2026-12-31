@@ -1,12 +1,13 @@
 'use client'
 import { useState, useEffect } from 'react'
 import { createClient } from '@/lib/supabase'
-import { Clock, ChefHat, CheckCircle, Package, XCircle, RefreshCw } from 'lucide-react'
+import { Clock, ChefHat, CheckCircle, Package, XCircle, Trash2 } from 'lucide-react'
 
 type OrderItem = {
   id: string; product_name: string; variant_label: string | null
-  quantity: number; unit_price: number
+  quantity: number; unit_price: number; notes?: string | null
 }
+type CafeTable = { id: string; number: number }
 type Order = {
   id: string; barbershop_id: string; table_id: string | null
   source: string; channel?: string | null; client_name: string | null; status: string
@@ -53,11 +54,36 @@ export default function PedidosClient({ barbershopId, initialOrders }: {
 }) {
   const supabase = createClient()
   const [orders, setOrders] = useState(initialOrders)
+  const [tables, setTables] = useState<CafeTable[]>([])
   const [filterStatus, setFilterStatus] = useState<string>('active')
   const [notice, setNotice] = useState<string | null>(null)
+  const [removingItemId, setRemovingItemId] = useState<string | null>(null)
+
+  useEffect(() => {
+    supabase
+      .from('cafe_tables')
+      .select('id, number')
+      .eq('barbershop_id', barbershopId)
+      .eq('active', true)
+      .order('number')
+      .then(({ data }) => {
+        if (data) setTables(data as CafeTable[])
+      })
+  }, [barbershopId, supabase])
 
   // Realtime subscription for new/updated orders
   useEffect(() => {
+    async function reloadOrder(id: string) {
+      const { data } = await supabase
+        .from('menu_orders')
+        .select('*, menu_order_items(*)')
+        .eq('id', id)
+        .single()
+      if (data) {
+        setOrders(prev => prev.some(o => o.id === data.id) ? prev.map(o => o.id === data.id ? data : o) : [data, ...prev])
+      }
+    }
+
     const channel = supabase
       .channel('menu_orders_realtime')
       .on('postgres_changes', {
@@ -66,24 +92,55 @@ export default function PedidosClient({ barbershopId, initialOrders }: {
         table: 'menu_orders',
         filter: `barbershop_id=eq.${barbershopId}`,
       }, async (payload) => {
-        if (payload.eventType === 'INSERT') {
-          // Fetch the full order with items
-          const { data } = await supabase
-            .from('menu_orders')
-            .select('*, menu_order_items(*)')
-            .eq('id', payload.new.id)
-            .single()
-          if (data) setOrders(prev => [data, ...prev])
-        } else if (payload.eventType === 'UPDATE') {
-          setOrders(prev => prev.map(o =>
-            o.id === payload.new.id ? { ...o, ...payload.new } : o
-          ))
+        if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+          await reloadOrder((payload.new as { id: string }).id)
         }
       })
       .subscribe()
 
     return () => { supabase.removeChannel(channel) }
   }, [barbershopId, supabase])
+
+  async function changeTable(orderId: string, targetTableId: string) {
+    if (!targetTableId) return
+    const { data, error } = await supabase.rpc('transferir_mesa_pedido', {
+      p_order_id: orderId,
+      p_target_table_id: targetTableId,
+    })
+    if (error) {
+      setNotice('Erro ao alterar mesa: ' + error.message)
+      return
+    }
+    const res = data as { mesa_numero?: number } | null
+    setOrders(prev => prev.map(o => o.id === orderId ? { ...o, table_id: targetTableId } : o))
+    setNotice(`Pedido movido para a Mesa ${res?.mesa_numero ?? ''}.`)
+  }
+
+  async function removeItem(orderId: string, item: OrderItem, removerTudo: boolean) {
+    if (removerTudo && !window.confirm(`Excluir "${item.quantity}x ${item.product_name}" do pedido?`)) return
+    setRemovingItemId(item.id)
+    const { data, error } = await supabase.rpc('remover_item_pedido', {
+      p_item_id: item.id,
+      p_remover_tudo: removerTudo,
+    })
+    setRemovingItemId(null)
+    if (error) {
+      setNotice('Erro ao remover item: ' + error.message)
+      return
+    }
+    const { data: refreshed } = await supabase
+      .from('menu_orders')
+      .select('*, menu_order_items(*)')
+      .eq('id', orderId)
+      .single()
+    if (refreshed) {
+      setOrders(prev => prev.map(o => o.id === orderId ? refreshed : o))
+    }
+    const res = data as { pedido_cancelado?: boolean } | null
+    if (res?.pedido_cancelado) {
+      setNotice('Último item removido — pedido cancelado automaticamente.')
+    }
+  }
 
   async function updatePayment(orderId: string, pagamento: string | null) {
     const { error } = await supabase.rpc('atualizar_pagamento_pedido', {
@@ -209,19 +266,84 @@ export default function PedidosClient({ barbershopId, initialOrders }: {
                   </div>
 
                   {/* Client + table */}
-                  <p style={{ color: 'var(--dash-text)', fontSize: 14, fontWeight: 500 }}>
-                    {order.client_name || 'Cliente anônimo'}
-                  </p>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    <p style={{ color: 'var(--dash-text)', fontSize: 14, fontWeight: 500, margin: 0 }}>
+                      {order.client_name || 'Cliente anônimo'}
+                    </p>
+                    {order.channel !== 'delivery' && tables.length > 0 && order.status !== 'cancelado' && (
+                      <select
+                        value={order.table_id || ''}
+                        onChange={e => changeTable(order.id, e.target.value)}
+                        title="Alterar mesa do pedido"
+                        style={{
+                          background: 'var(--dash-bg-input)',
+                          border: '1px solid var(--dash-border)',
+                          borderRadius: 6,
+                          padding: '3px 7px',
+                          color: 'var(--dash-text-secondary)',
+                          fontSize: 11.5,
+                          fontFamily: 'inherit',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <option value="">Sem mesa</option>
+                        {tables.map(t => (
+                          <option key={t.id} value={t.id}>Mesa {t.number}</option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
 
                   {/* Items */}
-                  <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                  <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 5 }}>
                     {order.menu_order_items?.map(item => (
-                      <div key={item.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, color: 'var(--dash-text-secondary)' }}>
-                        <span>
-                          {item.quantity}x {item.product_name}
-                          {item.variant_label && <span style={{ color: 'var(--dash-text-muted)' }}> ({item.variant_label})</span>}
-                        </span>
-                        <span>{BRL(item.unit_price * item.quantity)}</span>
+                      <div key={item.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, fontSize: 12.5, color: 'var(--dash-text-secondary)' }}>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <span>
+                            {item.quantity}x {item.product_name}
+                            {item.variant_label && <span style={{ color: 'var(--dash-text-muted)' }}> ({item.variant_label})</span>}
+                          </span>
+                          {item.notes && (
+                            <div style={{ fontSize: 11.5, color: '#f5a623', fontStyle: 'italic', marginTop: 1 }}>
+                              Obs: {item.notes}
+                            </div>
+                          )}
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                          <span>{BRL(item.unit_price * item.quantity)}</span>
+                          {order.status !== 'cancelado' && (
+                            <>
+                              {item.quantity > 1 && (
+                                <button
+                                  type="button"
+                                  disabled={removingItemId === item.id}
+                                  onClick={() => removeItem(order.id, item, false)}
+                                  title="Reduzir 1 unidade"
+                                  style={{
+                                    background: 'var(--dash-bg-input)', border: '1px solid var(--dash-border)',
+                                    borderRadius: 5, padding: '2px 5px', cursor: 'pointer',
+                                    color: 'var(--dash-text-secondary)', fontSize: 11, fontWeight: 600,
+                                  }}
+                                >
+                                  -1
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={removingItemId === item.id}
+                                onClick={() => removeItem(order.id, item, true)}
+                                title="Excluir item do pedido"
+                                style={{
+                                  background: 'rgba(255,96,121,0.12)', border: 'none',
+                                  borderRadius: 5, padding: 4, cursor: 'pointer',
+                                  color: '#ff6079', display: 'flex', alignItems: 'center',
+                                }}
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>

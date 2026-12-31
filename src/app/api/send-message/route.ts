@@ -35,18 +35,21 @@ export async function POST(req: Request) {
     process.env.SUPABASE_SERVICE_ROLE_KEY!,
   )
 
-  const { conversation_id, text, save_message } = await req.json()
+  const { conversation_id, text, save_message, reply_to_message_id, is_correction } = await req.json()
   if (!conversation_id || !text?.trim()) return NextResponse.json({ error: 'Missing fields' }, { status: 400 })
 
+  const isSuper = user.email === 'attendeai.ia@gmail.com'
   const { data: userData } = await supabase
     .from('users').select('barbershop_id').eq('id', user.id).single()
 
-  const { data: conv } = await supabase
+  let convQuery = supabase
     .from('conversations')
-    .select('client_whatsapp')
+    .select('id, client_whatsapp, barbershop_id')
     .eq('id', conversation_id)
-    .eq('barbershop_id', userData?.barbershop_id)
-    .single()
+  if (!isSuper) {
+    convQuery = convQuery.eq('barbershop_id', userData?.barbershop_id)
+  }
+  const { data: conv } = await convQuery.single()
 
   if (!conv) return NextResponse.json({ error: 'Conversation not found' }, { status: 404 })
 
@@ -54,8 +57,36 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Meta API not configured' }, { status: 500 })
   }
 
+  // Se estiver corrigindo ou respondendo uma mensagem anterior, busca o wamid original para citar no WhatsApp
+  let replyWaMessageId: string | null = null
+  if (reply_to_message_id) {
+    const { data: origMsg } = await supabase
+      .from('messages')
+      .select('id, wa_message_id')
+      .eq('id', reply_to_message_id)
+      .eq('conversation_id', conversation_id)
+      .maybeSingle()
+    if (origMsg?.wa_message_id) {
+      replyWaMessageId = origMsg.wa_message_id
+    }
+  }
+
   const phone = conv.client_whatsapp.replace(/\D/g, '')
   const trimmed = text.trim()
+  const finalBody = is_correction === true && !trimmed.startsWith('*Correção:*')
+    ? `*Correção:* ${trimmed}`
+    : trimmed
+
+  const metaPayload: Record<string, unknown> = {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to: phone,
+    type: 'text',
+    text: { body: finalBody },
+  }
+  if (replyWaMessageId) {
+    metaPayload.context = { message_id: replyWaMessageId }
+  }
 
   try {
     const res = await fetch(`${META_API}/${META_PHONE_NUMBER_ID}/messages`, {
@@ -64,21 +95,28 @@ export async function POST(req: Request) {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${META_ACCESS_TOKEN}`,
       },
-      body: JSON.stringify({
-        messaging_product: 'whatsapp',
-        recipient_type: 'individual',
-        to: phone,
-        type: 'text',
-        text: { body: trimmed },
-      }),
+      body: JSON.stringify(metaPayload),
       signal: AbortSignal.timeout(10000),
     })
 
-    const data = await res.json() as { messages?: unknown[]; error?: { message: string } }
+    const data = await res.json() as { messages?: Array<{ id?: string }>; error?: { message: string } }
 
     if (!res.ok || !data.messages) {
       console.error('[send-message] Meta API error:', data)
       return NextResponse.json({ error: data.error?.message || 'Failed to send' }, { status: 502 })
+    }
+
+    const waMessageId = data.messages[0]?.id || null
+
+    if (is_correction === true && reply_to_message_id) {
+      await supabase
+        .from('messages')
+        .update({
+          edited_content: trimmed,
+          edited_at: new Date().toISOString(),
+        })
+        .eq('id', reply_to_message_id)
+        .eq('conversation_id', conversation_id)
     }
 
     let savedMessage = null
@@ -88,7 +126,8 @@ export async function POST(req: Request) {
         .insert({
           conversation_id,
           role: 'human',
-          content: trimmed,
+          content: finalBody,
+          wa_message_id: waMessageId,
         })
         .select('*')
         .single()
@@ -100,7 +139,12 @@ export async function POST(req: Request) {
         .eq('id', conversation_id)
     }
 
-    return NextResponse.json({ ok: true, message: savedMessage })
+    return NextResponse.json({
+      ok: true,
+      wa_message_id: waMessageId,
+      quoted_original: Boolean(replyWaMessageId),
+      message: savedMessage,
+    })
   } catch (e) {
     console.error('[send-message] Error:', e)
     return NextResponse.json({ error: 'Internal error' }, { status: 500 })

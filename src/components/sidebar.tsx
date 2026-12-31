@@ -1,9 +1,10 @@
 'use client'
+import { useState, useEffect, useCallback } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase'
 import { useTheme } from '@/lib/theme'
-import { LayoutDashboard, Calendar, Settings, MessageCircle, MessagesSquare, LogOut, ExternalLink, BarChart2, Zap, BookOpen, BedDouble, UtensilsCrossed, ClipboardList, Sun, Moon } from 'lucide-react'
+import { LayoutDashboard, Calendar, Settings, MessageCircle, MessagesSquare, LogOut, ExternalLink, BarChart2, Zap, BookOpen, BedDouble, UtensilsCrossed, ClipboardList, Sun, Moon, Power } from 'lucide-react'
 import { isPro, isBusiness, PLAN_LABEL, PLAN_COLOR } from '@/lib/plan'
 
 type Barbershop = { id: string; nome: string; slug?: string; payment_status: string; plano: string | null }
@@ -40,6 +41,56 @@ export default function Sidebar({ barbershop, plano }: { barbershop?: Barbershop
   const planColor = plano ? (PLAN_COLOR[plano] ?? 'var(--dash-text-muted)') : 'var(--dash-text-muted)'
   const isPousada = barbershop?.slug === 'el-capitan'
   const isCafe = barbershop?.slug === 'pingo-doce'
+
+  const [storeOpen, setStoreOpen] = useState<boolean | null>(null)
+  const [storeMode, setStoreMode] = useState<'auto' | 'aberto' | 'fechado'>('auto')
+  const [togglingStore, setTogglingStore] = useState(false)
+
+  const loadStoreStatus = useCallback(async () => {
+    if (!isCafe || !barbershop?.id) return
+    const { data, error } = await supabase.rpc('get_store_status', { p_barbershop_id: barbershop.id })
+    if (!error && data) {
+      const s = data as { aberta?: boolean; modo?: 'auto' | 'aberto' | 'fechado' }
+      setStoreOpen(Boolean(s.aberta))
+      setStoreMode(s.modo || 'auto')
+    }
+  }, [isCafe, barbershop?.id, supabase])
+
+  useEffect(() => {
+    if (!isCafe || !barbershop?.id) return
+    loadStoreStatus()
+    const ch = supabase
+      .channel(`saas-store-status:${barbershop.id}`)
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'cafe_configuracoes',
+        filter: `barbershop_id=eq.${barbershop.id}`,
+      }, () => { loadStoreStatus() })
+      .subscribe()
+    const timer = window.setInterval(loadStoreStatus, 60000)
+    return () => {
+      supabase.removeChannel(ch)
+      window.clearInterval(timer)
+    }
+  }, [isCafe, barbershop?.id, supabase, loadStoreStatus])
+
+  async function toggleStoreQuick() {
+    if (!isCafe || !barbershop?.id || togglingStore || storeOpen === null) return
+    const nextMode: 'aberto' | 'fechado' = storeOpen ? 'fechado' : 'aberto'
+    setTogglingStore(true)
+    const { error } = await supabase.from('cafe_configuracoes').upsert({
+      barbershop_id: barbershop.id,
+      chave: 'loja_status_modo',
+      valor: nextMode,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'barbershop_id,chave' })
+    setTogglingStore(false)
+    if (!error) {
+      setStoreOpen(nextMode === 'aberto')
+      setStoreMode(nextMode)
+    }
+  }
   const links = isPousada
     ? ALL_LINKS.filter(l => !['agendamentos'].includes(l.href.split('/').pop()!))
         .concat([{ href: '/dashboard/reservas', label: 'Reservas', icon: BedDouble, minPlan: 'pro' }])
@@ -105,6 +156,44 @@ export default function Sidebar({ barbershop, plano }: { barbershop?: Barbershop
             <Zap style={{ width: 10, height: 10 }} />
             Plano {planLabel}
           </div>
+        )}
+        {isCafe && storeOpen !== null && (
+          <button
+            type="button"
+            onClick={toggleStoreQuick}
+            disabled={togglingStore}
+            title="Clique para abrir ou fechar a loja e o cardápio agora"
+            style={{
+              marginTop: 10,
+              width: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              padding: '7px 10px',
+              borderRadius: 9,
+              cursor: togglingStore ? 'wait' : 'pointer',
+              fontFamily: 'inherit',
+              fontSize: 12,
+              fontWeight: 600,
+              border: storeOpen ? '1px solid rgba(0,229,160,0.3)' : '1px solid rgba(239,68,68,0.35)',
+              background: storeOpen ? 'rgba(0,229,160,0.1)' : 'rgba(239,68,68,0.12)',
+              color: storeOpen ? 'var(--dash-accent)' : '#ef4444',
+              transition: 'all .15s',
+            }}
+          >
+            <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span style={{
+                width: 7, height: 7, borderRadius: '50%',
+                background: storeOpen ? 'var(--dash-accent)' : '#ef4444',
+              }} />
+              {storeOpen ? 'Loja Aberta' : 'Loja Fechada'}
+              {storeMode === 'auto' && (
+                <span style={{ fontSize: 10, opacity: 0.75, fontWeight: 500 }}>(Auto)</span>
+              )}
+            </span>
+            <Power style={{ width: 13, height: 13 }} />
+          </button>
         )}
       </div>
 
